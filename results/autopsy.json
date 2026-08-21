@@ -1,0 +1,6 @@
+{
+  "correct": {"target": 0.97, "format": 1.0, "latency_ms": 1431.4},
+  "attn_only": {"target": 0.97, "format": 1.0, "latency_ms": 892.4},
+  "wrong_lr": {"target": 0.0, "format": 0.0, "latency_ms": 5172.8},
+  "qlora": {"target": 0.94, "format": 1.0, "latency_ms": 1770.0}
+}

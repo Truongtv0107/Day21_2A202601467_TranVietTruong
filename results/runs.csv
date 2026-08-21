@@ -1,0 +1,5 @@
+run,label,tier,model,precision,placement,n_target_modules,r,lora_alpha,learning_rate,load_in_4bit,trainable_params,train_seconds,peak_vram_gb,final_loss,mask_mode,max_steps,teaches
+correct,all-linear · r=16 · LR 10x · 16-bit,T4,unsloth/Qwen3.5-4B,fp16,text-linear,12,16,32,0.0001,False,32464896,962.7,12.01,0.6263,assistant-only,30,
+attn_only,"q,v only · r=matched · LR 10x · 16-bit",T4,unsloth/Qwen3.5-4B,fp16,attn-only,2,283,566,0.0001,False,32456704,799.4,12.02,0.537,,30,"Mistake #1: attention-only placement with matched parameter count"
+wrong_lr,all-linear · r=16 · LR 1x · 16-bit,T4,unsloth/Qwen3.5-4B,fp16,text-linear,12,16,32,0.00001,False,32464896,931.6,12.01,1.5704,,30,Mistake #2: full-fine-tune learning rate applied to LoRA
+qlora,all-linear · r=16 · LR 10x · 4-bit QLoRA,T4,unsloth/Qwen3.5-4B,fp16,text-linear,12,16,32,0.0001,True,32464896,997.7,7.09,0.7058,,30,Measure QLoRA quality and memory cost

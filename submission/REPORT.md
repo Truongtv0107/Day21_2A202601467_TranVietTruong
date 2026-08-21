@@ -1,163 +1,81 @@
-# Lab 21 — Evaluation Report
+# Lab 21 — Fine-tuning LLMs
 
-**Họ tên**: Trần Việt Trường  **MSSV**: 2A202601467  **Ngày**: 2026-08-21
-**Tier**: `CPU`  **Base model**: `Qwen/Qwen3.5-0.8B`  **GPU thực tế**: `Không có (giai đoạn NB1)`
+**Họ tên:** Trần Việt Trường
 
-> Mọi con số dưới đây phải khớp với file trong `results/`. Grader kiểm tra chéo.
+**Mã học viên:** 2A202601467
 
----
+**Ngày:** 21/08/2026
 
-## 1. Setup
+**Thiết bị:** Tesla T4 14.6 GB, CUDA, FP16
 
-| | |
-|---|---|
-| Dataset | Corpus mặc định: 250 ticket CSKH → JSON triage |
-| Train / val | `225` / `25` (seed 42) |
-| `max_length` | `512` — p95 đo được là `98`, gợi ý làm tròn `256`; giữ `512` theo cấu hình tier CPU để nhất quán pipeline *(results/token_stats.json)* |
-| `MASK_MODE` | `assistant-only` |
-| Epochs / max_steps | Chưa chạy — cần hoàn tất NB3 trên T4 |
+**Mô hình:** `unsloth/Qwen3.5-4B`
 
-**Template có giữ khối `<think>` không?** Có — cả thẻ mở và nội dung reasoning đều còn nguyên sau khi render *(results/template_check.json)*.
+## 1. Dữ liệu, template và mask
 
----
+Corpus 250 ticket CSKH được chia seed 42 thành 225 train và 25 validation. Độ dài trung bình 93.1 token, p95 = 98, p99 = 100. Pipeline giữ `max_length=1024` theo tier T4 để đồng nhất lab, dù 256 đã đủ cho dữ liệu hiện tại.
 
-## 2. Mask proof (NB1)
+Chat template giữ khối `<think>`. Với `assistant-only`, 39/94 token (41.49%) được tính loss; câu trả lời được giám sát và câu hỏi bị mask đúng.
 
-| | |
-|---|---|
-| `supervised_fraction` | `0.3936` |
-| Câu trả lời nằm trong loss | `true` |
-| Câu hỏi KHÔNG nằm trong loss | `true` |
+## 2. Baseline và fine-tune
 
-Dán 3–5 dòng đầu của đoạn được tính loss:
+| Run | Target | Regression | Format | Latency ms | n |
+|---|---:|---:|---:|---:|---:|
+| Base + naive prompt | 0.000 | 0.7578 | 0.000 | 3200.2 | 50 |
+| Base + optimized prompt | 0.765 | 0.7578 | 1.000 | 1052.9 | 50 |
+| LoRA fine-tune | **0.970** | 0.6778 | 1.000 | 1431.4 | 50 |
 
-```
-{"intent": "doi_tra", "urgency": "trung_binh", "product": "balo laptop", "sentiment": "trung_tinh"}<|im_end|>
-```
+Prompt tối ưu mạnh hơn rõ rệt: target tăng 0.765, format tăng từ 0 lên 1 và latency giảm khoảng 67%. Prompt được đóng băng trước train (`optimized_prompt_sha=719e74d3b6232053`), nên phép so sánh với LoRA không bị thay đổi baseline sau khi xem kết quả.
 
----
+## 3. Cấu hình huấn luyện đúng
 
-## 3. Ba baseline (NB2 — đo TRƯỚC khi train)
+LoRA gắn vào 12 lớp linear, rank 16, alpha 32, LR `1e-4`, assistant-only mask, 2 epoch và 30 optimizer step. Số tham số trainable là 32,464,896. Final loss 0.6263, thời gian 962.7 giây, peak VRAM 12.01 GB. Loss checkpoint giảm từ 2.163 xuống 1.383, 0.1407, 0.02866, 0.0168 và khoảng 0.025 ở cuối.
 
-| Run | target | regression | format | latency (ms) |
-|---|---|---|---|---|
-| (a) base + naive prompt | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| (b) base + optimized prompt | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| (c) LoRA fine-tune | Chưa train | Chưa train | Chưa train | Chưa train |
+## 4. Ablation
 
-**(b) có thật sự mạnh hơn (a) không?** Chưa thể kết luận vì NB2 cần GPU và chưa được chạy.
-Tôi chưa sửa `OPTIMIZED_PROMPT`. Prompt tối ưu phải được giữ nguyên trước khi train để
-không làm yếu baseline (b) và không tạo lợi thế giả cho mô hình fine-tune. Bảng này chỉ
-được cập nhật sau khi có `results/baselines_frozen.json`.
+| Run | Placement | r | Trainable | LR | Loss | Time s | VRAM GB | Target | Format |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `correct` | all-linear | 16 | 32,464,896 | 1e-4 | 0.6263 | 962.7 | 12.01 | **0.970** | 1.000 |
+| `attn_only` | q,v | 283 | 32,456,704 | 1e-4 | **0.5370** | 799.4 | 12.02 | **0.970** | 1.000 |
+| `wrong_lr` | all-linear | 16 | 32,464,896 | 1e-5 | 1.5704 | 931.6 | 12.01 | 0.000 | 0.000 |
+| `qlora` | all-linear 4-bit | 16 | 32,464,896 | 1e-4 | 0.7058 | 997.7 | **7.09** | 0.940 | 1.000 |
 
----
+### Placement và rank
 
-## 4. Giải phẫu cấu hình sai (NB4)
+`attn_only` dùng rank 283 để khớp ngân sách tham số với `correct` (lệch dưới 0.03%). Hai run hòa target 0.97 dù `attn_only` có train loss thấp hơn. Như vậy loss thấp hơn không bảo đảm target cao hơn; phải so placement trong cùng ngân sách và xếp hạng bằng metric target, không bằng rank hay loss riêng lẻ.
 
-| Run | vị trí | r | trainable | LR | train loss (NB4) | **target (NB5 §4)** | s | VRAM GB |
-|---|---|---|---|---|---|---|---|---|
-| `correct` | text-linear | 16 | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| `attn_only` | q,v | matched (do hàm `matched_rank()` tính) | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| `wrong_lr` | text-linear | 16 | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| `qlora` | text-linear | 16 | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
+### Learning rate sai
 
-> Xếp hạng bằng cột **target**, không bằng cột train loss — chấm bằng chỉ số thay thế
-> chính là Lỗi #3. Nếu hai cột cho hai thứ tự khác nhau, nói thẳng điều đó ở 4.1: đó là
-> kết quả đáng giá nhất bạn đo được trong lab này.
+`wrong_lr` chỉ giảm LR từ `1e-4` xuống `1e-5`, còn dữ liệu, rank, placement và step giữ nguyên. Loss tăng lên 1.5704, target và format cùng bằng 0. Nếu không kiểm soát LR, có thể kết luận nhầm kiến trúc hoặc dữ liệu thất bại, trong khi bước cập nhật chỉ quá nhỏ cho 30 step.
 
-Trả lời ba câu (mỗi câu ≥3 câu văn):
+### QLoRA
 
-**4.1 — `attn_only` có cùng số tham số huấn luyện với `correct`. Trên tập target nó
-thắng, thua, hay hoà? Thứ tự đó có giống thứ tự theo train loss không? Điều đó nói gì về
-*rank* so với *vị trí gắn adapter*?**
+QLoRA giảm VRAM từ 12.01 xuống 7.09 GB, tiết kiệm 4.92 GB (khoảng 41%). Đổi lại, thời gian tăng từ 962.7 lên 997.7 giây, loss tăng lên 0.7058 và target giảm từ 0.97 xuống 0.94. Số đo ủng hộ không dùng QLoRA khi T4 còn đủ VRAM cho 16-bit; nếu giới hạn dưới 8 GB thì mức tiết kiệm có thể đáng để chấp nhận.
 
-Chưa thể xếp hạng hai run vì NB4 và phần chấm target ở NB5 chưa chạy. Thiết kế đúng phải
-dùng `matched_rank()` để sai lệch ngân sách tham số dưới 5%, sau đó so điểm target chứ
-không so riêng train loss. Chỉ khi ngân sách đã khớp, chênh lệch còn lại mới cung cấp bằng
-chứng hợp lý về tác động của vị trí gắn adapter so với rank.
+## 5. Verdict
 
-**4.2 — `wrong_lr` chỉ khác đúng một con số. Đường loss khác nhau ra sao? Nếu chỉ nhìn
-loss mà không biết LR, bạn sẽ kết luận sai điều gì?**
+**FAIL cổng hồi quy.** Target tăng `+0.205` so với optimized prompt và format vẫn 1.0, nhưng regression giảm `-0.080`, vượt tolerance 0.020. `valid_trace_rate=0.0`. Vì vậy chưa deploy adapter. Hướng khắc phục là thêm 1–5% replay data tổng quát, train lại và chạy nguyên bộ eval đóng băng.
 
-Chưa có đường loss để mô tả định lượng. Run này phải giữ nguyên dữ liệu, seed, số step,
-batch hiệu dụng, rank và vị trí adapter; biến duy nhất được đổi là learning rate. Nếu chỉ
-nhìn final loss, tôi có thể kết luận nhầm rằng kiến trúc LoRA hoặc dữ liệu kém, trong khi
-nguyên nhân thật có thể chỉ là learning rate đang ở thang của full fine-tuning.
+## 6. Định tính
 
-**4.3 — `qlora` tiết kiệm bao nhiêu VRAM, trả giá bằng gì? Số đo của bạn có ủng hộ khuyến
-nghị "không dùng QLoRA cho dòng model này" không?**
+| Ticket rút gọn | Dự đoán chính | Điểm | Nhận xét |
+|---|---|---:|---|
+| Bình giữ nhiệt, “chưa thấy tiền” | `hoan_tien`, urgency `trung_binh` | 0.75 | Đúng intent/product, sai một trường phụ. |
+| Nồi chiên không dầu, “thiếu phụ kiện” | `san_pham_loi`, urgency `trung_binh` | 0.75 | Bắt đúng lỗi sản phẩm, một thuộc tính chưa khớp. |
+| Áo khoác gió, “bị lỗi, khi nào tiện” | `san_pham_loi`, urgency `trung_binh` | 0.75 | Đúng intent, lỗi ở trường phụ. |
+| Ốp lưng DH936478, shipper không giao đúng | `van_chuyen` | 1.00 | Đủ bốn trường. |
+| Ốp lưng DH734695, hỏi giá | `hoi_thong_tin` | 1.00 | Đủ bốn trường. |
+| Ốp lưng VN833689, sai màu | `san_pham_loi` | 1.00 | Đủ bốn trường. |
 
-Chưa có số VRAM, thời gian và target score nên chưa thể khẳng định. Phép so sánh cần báo
-cả lượng VRAM tiết kiệm lẫn chi phí về thời gian, độ ổn định và chất lượng target. Tôi sẽ
-chỉ ủng hộ hoặc bác bỏ khuyến nghị sau khi `runs.csv` và `autopsy.json` có đủ số liệu của
-hai cấu hình ở cùng số step.
+Các ca điểm thấp vẫn xác định đúng intent và product; lỗi tập trung ở urgency/sentiment của câu ngắn, mơ hồ. `wrong_lr` mới là thất bại hệ thống khi cả target và format bằng 0.
 
----
+## 7. Kết luận
 
-## 5. Phán quyết (NB5)
+Thí nghiệm cho thấy fine-tuning chỉ có ý nghĩa khi đặt cạnh baseline prompt mạnh và eval đóng băng. Prompt engineering đã đưa target từ 0 lên 0.765, giảm latency và sửa định dạng JSON. LoRA nâng target lên 0.97 nhưng verdict vẫn FAIL vì regression giảm 0.08. Kết quả này quan trọng hơn việc train loss giảm: mô hình giỏi hơn nhiệm vụ chuyên biệt nhưng đánh đổi năng lực tổng quát quá mức. Ablation cho thấy placement/rank không thể đánh giá bằng loss riêng; `attn_only` loss tốt hơn nhưng chỉ hòa target. LR thấp hơn mười lần làm target và format sụp đổ. QLoRA tiết kiệm khoảng 41% VRAM nhưng chậm hơn và giảm 0.03 target. Nếu có thêm thời gian, tôi sẽ thêm 1–5% replay data, giữ nguyên eval seed và prompt hash, quét tỷ lệ replay để tìm điểm đạt target cao mà regression không giảm quá 0.02. Chỉ khi verdict PASS mới cân nhắc deploy.
 
-**Kết quả cổng hồi quy**: `CHƯA ĐO`
-`target Δ = chưa đo` · `regression Δ = chưa đo` · `valid_trace_rate = chưa đo`
+## 8. Điều học được
 
-Chưa thể đưa ra verdict PASS hoặc FAIL vì mô hình chưa được train và chưa có
-`results/verdict.json`. Cổng đánh giá phải đồng thời xem target, regression, format và
-latency. Việc target tăng một mình chưa đủ để deploy nếu regression giảm quá ngưỡng hoặc
-đầu ra không còn là JSON hợp lệ. Ngược lại, train loss giảm cũng không chứng minh mô hình
-tốt hơn baseline (b), vì loss đo mức khớp dữ liệu huấn luyện chứ không đo trực tiếp chất
-lượng trên tập target đóng băng. Vì vậy báo cáo này chủ động giữ trạng thái “chưa đo” thay
-vì suy diễn một verdict. Sau khi chạy NB2–NB5 trên cùng seed và cùng bộ eval, tôi sẽ đọc
-`verdict.json`, kiểm tra chéo các delta với bảng baseline, rồi mới quyết định có nên dùng
-adapter hay tiếp tục dùng base model với optimized prompt.
+1. Phải giải mã token giám sát để chứng minh mask; loss giảm không phát hiện prompt bị tính loss.
+2. Baseline optimized prompt phải đóng băng trước train để so sánh công bằng.
+3. Deploy phải dựa trên target, regression, format và latency; train loss chỉ là tín hiệu tối ưu hóa.
 
----
-
-## 6. Định tính — bắt buộc có cả ca THUA
-
-| # | Ticket (rút gọn) | Nhãn đúng | (b) prompt | (c) fine-tune | Nhận xét |
-|---|---|---|---|---|---|
-| 1 | Chưa sinh | Chưa đo | Chưa đo | Chưa đo | Chờ NB5 |
-| 2 | Chưa sinh | Chưa đo | Chưa đo | Chưa đo | Chờ NB5 |
-| 3 | Chưa sinh | Chưa đo | Chưa đo | Chưa đo | Chờ NB5 |
-| 4 | Chưa sinh | Chưa đo | Chưa đo | Chưa đo | Chờ NB5 |
-| 5 | Chưa sinh | Chưa đo | Chưa đo | Chưa đo | Chờ NB5 |
-
-Có mẫu chung nào ở các ca FT thua không? Chưa thể phân tích trước khi có
-`results/qualitative.json`; khi chọn mẫu phải giữ ít nhất hai ca fine-tune thua để tránh
-cherry-pick.
-
----
-
-## 7. Kết luận & điều tôi học được
-
-**Kết luận (≥150 từ).** Ở trạng thái hiện tại, tôi không nên deploy vì mới chứng minh được
-tính đúng đắn của bước chuẩn bị dữ liệu, chưa chứng minh được hiệu quả của adapter. NB1 cho
-thấy mask `assistant-only` chỉ đưa 39,36% token vào loss; phần câu trả lời được giám sát và
-phần câu hỏi bị loại đúng như mục tiêu. Chat template của Qwen3.5-0.8B giữ nguyên khối
-`<think>`, nên reasoning trace không bị mất âm thầm trước khi tới hàm loss. Corpus có 250
-mẫu, được chia cố định thành 225 train và 25 validation bằng seed 42. p95 độ dài là 98
-token và giá trị gợi ý là 256; cấu hình 512 hiện rộng hơn cần thiết nhưng được giữ theo tier
-CPU để pipeline nhất quán. Những bằng chứng này cho thấy mask và template là hai đòn bẩy
-nền tảng: nếu chúng sai thì mọi thử nghiệm LoRA sau đó đều mất ý nghĩa. Tuy nhiên, chưa có
-bằng chứng rằng fine-tune thắng base model với optimized prompt, chưa biết regression có
-tụt hay không, và chưa có so sánh công bằng giữa vị trí adapter, learning rate và QLoRA.
-Do đó kết luận đúng về mặt kỹ thuật là chưa đủ dữ liệu để deploy. Bước tiếp theo bắt buộc
-là chạy NB2 trước khi train, rồi NB3–NB5 cùng seed và cùng số step, cuối cùng chỉ chấp nhận
-adapter nếu vượt qua cổng target, regression, format và latency.
-
-**Ba điều tôi học được** (cụ thể, không generic):
-1. Tôi phải giải mã ngược token được giám sát để chứng minh mask đúng; nhìn loss giảm không thể phát hiện prompt đang bị tính loss.
-2. Với corpus này, p95 chỉ 98 token nên `max_length` phải xuất phát từ số đo thay vì chọn theo cảm giác.
-3. Baseline optimized prompt phải được đóng băng trước khi train; nếu làm yếu baseline sau khi thấy kết quả thì phép so sánh không còn công bằng.
-
-**Nếu có thêm 2 giờ nữa, tôi sẽ thử:** chạy core NB2–NB5 trên Colab T4 với cấu hình mặc
-định, ưu tiên hoàn thành cổng đánh giá trước khi làm NB6 hoặc các mục thưởng.
-
----
-
-## Phụ lục — thưởng đã làm
-
-- [ ] B1 NB6 merge + hot-swap
-- [ ] B2 dataset miền riêng (`data/CUSTOM_DATASET.md`)
-- [ ] B3 reasoning-trace collapse (hai `MASK_MODE`, kèm `valid_trace_rate`)
-- [ ] B4 quét rank có kiểm soát
-- [ ] B5 HuggingFace Hub — link:
+**Thời gian:** NB1 11 s; NB2 613 s; NB3 1,024 s; NB4 2,904 s; NB5 677 s; tổng 5,230 s (87.2 phút).

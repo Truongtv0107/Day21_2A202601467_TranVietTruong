@@ -1,0 +1,12 @@
+{
+  "worst": [
+    {"i": 3, "ticket": "Bình giữ nhiệt VN804124 — chưa thấy tiền", "ft_score": 0.75, "intent": "hoan_tien"},
+    {"i": 5, "ticket": "Nồi chiên không dầu DH249548 — thiếu phụ kiện", "ft_score": 0.75, "intent": "san_pham_loi"},
+    {"i": 12, "ticket": "Áo khoác gió VN613097 — bị lỗi, khi nào tiện", "ft_score": 0.75, "intent": "san_pham_loi"}
+  ],
+  "best": [
+    {"i": 47, "ticket": "Ốp lưng điện thoại DH936478 — vấn đề shipper", "ft_score": 1.0, "intent": "van_chuyen"},
+    {"i": 48, "ticket": "Ốp lưng điện thoại DH734695 — hỏi giá", "ft_score": 1.0, "intent": "hoi_thong_tin"},
+    {"i": 49, "ticket": "Ốp lưng điện thoại VN833689 — sai màu", "ft_score": 1.0, "intent": "san_pham_loi"}
+  ]
+}
